@@ -2277,9 +2277,9 @@ fn validate_anthropic_input(request: &AnthropicRequest) -> Result<(), AppError> 
         let role = object.get("role").and_then(Value::as_str).ok_or_else(|| {
             AppError::InvalidRequest(format!("messages[{index}].role is required"))
         })?;
-        if !matches!(role, "user" | "assistant") {
+        if !matches!(role, "user" | "assistant" | "system") {
             return Err(AppError::InvalidRequest(format!(
-                "messages[{index}].role must be user or assistant"
+                "messages[{index}].role received unsupported role {role:?}; expected user, assistant, or system"
             )));
         }
         let Some(content) = object.get("content") else {
@@ -2403,8 +2403,61 @@ mod tests {
     use super::{
         ENVIRONMENT_ID, ORGANIZATION_ID, PROJECT_ID, ResponseObservation, classify_tool_outcome,
         provider_retry_delay, recommended_input_limit, request_tenant_scope, request_traffic_class,
-        validate_context_budget, validate_output_budget,
+        validate_context_budget, validate_output_budget, validate_message_request,
     };
+
+    #[test]
+    fn anthropic_validation_accepts_mid_conversation_system_messages() {
+        let request: crate::types::AnthropicRequest = serde_json::from_value(serde_json::json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "messages": [
+                { "role": "user", "content": "Inspect the project." },
+                {
+                    "role": "system",
+                    "content": "Use the Write tool when a file change is required."
+                },
+                { "role": "assistant", "content": "I will inspect it first." }
+            ],
+            "tools": [{
+                "name": "Write",
+                "description": "Write a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["file_path", "content"]
+                }
+            }]
+        }))
+            .expect("request fixture should deserialize");
+
+        validate_message_request(&request)
+            .expect("current Anthropic messages may include a system role after a user turn");
+    }
+
+    #[test]
+    fn anthropic_validation_rejects_unknown_message_roles() {
+        let request: crate::types::AnthropicRequest = serde_json::from_value(serde_json::json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "messages": [
+                { "role": "user", "content": "Inspect the project." },
+                { "role": "developer", "content": "Rewrite every file." }
+            ]
+        }))
+            .expect("request fixture should deserialize");
+
+        let error = validate_message_request(&request)
+            .expect_err("unsupported roles must still be rejected at the API boundary");
+        assert!(
+            error.to_string().contains(
+                "messages[1].role received unsupported role \"developer\"; expected user, assistant, or system"
+            )
+        );
+    }
 
     #[test]
     fn tenant_scope_headers_are_assertions_not_authority() {

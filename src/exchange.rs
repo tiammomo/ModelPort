@@ -1160,9 +1160,15 @@ fn parse_anthropic_message(message: &Value, index: usize) -> Result<ExchangeMess
     let role = match message.get("role").and_then(Value::as_str) {
         Some("user") => ExchangeRole::User,
         Some("assistant") => ExchangeRole::Assistant,
-        _ => {
+        Some("system") => ExchangeRole::System,
+        Some(role) => {
             return Err(AppError::InvalidRequest(format!(
-                "messages[{index}].role must be user or assistant"
+                "messages[{index}].role received unsupported role {role:?}; expected user, assistant, or system"
+            )));
+        }
+        None => {
+            return Err(AppError::InvalidRequest(format!(
+                "messages[{index}].role is required"
             )));
         }
     };
@@ -1490,6 +1496,57 @@ fn validate_tool_name(name: &str, path: &str) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_mid_conversation_system_parses_into_exchange() {
+        let request: AnthropicRequest = serde_json::from_value(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "messages": [
+                { "role": "user", "content": "Inspect the project." },
+                {
+                    "role": "system",
+                    "content": "Use the Write tool when a change is required."
+                },
+                { "role": "assistant", "content": "I will inspect it." }
+            ],
+            "tools": [{
+                "name": "Write",
+                "description": "Write a file",
+                "input_schema": { "type": "object" }
+            }]
+        }))
+            .unwrap();
+
+        let exchange = ExchangeRequest::from_client(ClientRequest::Anthropic(request)).unwrap();
+
+        assert_eq!(exchange.messages[1].role, ExchangeRole::System);
+        assert!(matches!(
+            exchange.messages[1].content.as_slice(),
+            [ExchangeContent::Text(text)]
+                if text == "Use the Write tool when a change is required."
+        ));
+        assert_eq!(exchange.tools[0].name, "Write");
+    }
+
+    #[test]
+    fn anthropic_unknown_role_error_prints_role_name() {
+        let request: AnthropicRequest = serde_json::from_value(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "messages": [
+                { "role": "user", "content": "Inspect the project." },
+                { "role": "developer", "content": "Rewrite every file." }
+            ]
+        }))
+            .unwrap();
+
+        let error = ExchangeRequest::from_client(ClientRequest::Anthropic(request)).unwrap_err();
+
+        assert!(error.to_string().contains(
+            "messages[1].role received unsupported role \"developer\"; expected user, assistant, or system"
+        ));
+    }
 
     #[test]
     fn openai_text_and_tools_parse_into_exchange_and_render_for_anthropic() {

@@ -512,6 +512,44 @@ mod tests {
     const STANDARD_MODEL: &str = "deepseek-v4-flash";
 
     #[test]
+    fn anthropic_passthrough_preserves_mid_conversation_system_and_tools() {
+        let request: AnthropicRequest = serde_json::from_value(json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 1024,
+            "messages": [
+                { "role": "user", "content": "Update the file." },
+                {
+                    "role": "system",
+                    "content": "Use the Write tool when a change is required."
+                },
+                { "role": "assistant", "content": "I will update it." }
+            ],
+            "tools": [{
+                "name": "Write",
+                "description": "Write a file",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "file_path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["file_path", "content"]
+                }
+            }]
+        }))
+            .unwrap();
+
+        let body = anthropic_request_value(&request, "claude-opus-5-5").unwrap();
+
+        assert_eq!(body["messages"][1]["role"], "system");
+        assert_eq!(
+            body["messages"][1]["content"],
+            "Use the Write tool when a change is required."
+        );
+        assert_eq!(body["tools"][0]["name"], "Write");
+    }
+
+    #[test]
     fn anthropic_passthrough_preserves_deepseek_standard_request_shape() {
         let request: AnthropicRequest = serde_json::from_value(json!({
             "model": "fast-chat",
